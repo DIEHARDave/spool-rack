@@ -505,9 +505,12 @@ if (!load("rackDefaults", false)) { if (S.dashRefresh === 30) S.dashRefresh = 0;
 // Printers…, PrintWarden Lite) in localStorage "workshop.spoolman".
 const WS_SPOOLMAN = "workshop.spoolman";
 function wsSpoolman() { try { return (localStorage.getItem(WS_SPOOLMAN) || "").trim(); } catch { return ""; } }
-function setWsSpoolman(u) { try { if (wsSpoolman() !== u) { if (u) localStorage.setItem(WS_SPOOLMAN, u); else localStorage.removeItem(WS_SPOOLMAN); } } catch {} }
+// Cleared is "" (not removed): this tool's own older address is copied over
+// only while the shared one has never been set, so a cleared Spoolman stays cleared.
+function setWsSpoolman(u) { try { if (localStorage.getItem(WS_SPOOLMAN) !== u) localStorage.setItem(WS_SPOOLMAN, u || ""); } catch {} }
+const wsSpoolmanNeverSet = () => { try { return localStorage.getItem(WS_SPOOLMAN) === null; } catch { return false; } };
 function normUrl(u) { u = (u || "").trim().replace(/\/+$/, ""); if (u && !/^https?:\/\//i.test(u)) u = "http://" + u; return u; }
-if (wsSpoolman()) S.url = wsSpoolman(); else if (S.url) setWsSpoolman(S.url);
+if (!wsSpoolmanNeverSet()) S.url = wsSpoolman(); else if (S.url) setWsSpoolman(S.url);
 // Per-filament edits survive reloads: {id: {basis, name, hex, variant, from, apply}}.
 // basis = the filament's current name+hex when edited, so stale edits are dropped.
 let EDITS = load("edits", {});
