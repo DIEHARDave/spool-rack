@@ -2,7 +2,7 @@
 
 Your [Spoolman](https://github.com/Donkie/Spoolman) spools by printer and lane, in one static web page. Nothing to install: the page runs in your browser and talks to your Spoolman directly.
 
-Use it online in [Pegboard](https://projects.die-hard.net/tools/pegboard/#spools), next to PrintWarden Lite, Printer Plugins Manager and the HelixScreen Layout Editor, or download `index.html` and serve it from your own network.
+Use it online in [Pegboard Online](https://projects.die-hard.net/tools/pegboard/#spools), the online version of Pegboard, next to PrintWarden Lite, Printer Plugins Manager and the HelixScreen Layout Editor, or download `index.html` and serve it from your own network.
 
 ## Tabs
 
