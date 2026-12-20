@@ -187,6 +187,10 @@
   .dash-col.before { box-shadow: -4px 0 0 var(--accent); }
   .dash-col.after { box-shadow: 4px 0 0 var(--accent); }
   .dash-col > h2 .c { margin-left: auto; color: var(--muted); font-weight: 500; font-size: 12px; }
+  .dash-col > h2 .off { color: var(--err); font-weight: 500; font-size: 11px; }
+  .dash-col > h2 .fixnames { font-size: 11px; padding: 1px 6px; }
+  .lane.stale { border-color: var(--warn); }
+  .lane.stale > .ln .loc { color: var(--warn); opacity: 1; }
   .dash-side { width: 300px; flex: none; position: sticky; top: calc(var(--barh, 41px) + 10px); max-height: calc(100vh - var(--barh, 41px) - 20px); overflow: auto; }
   .dash-side.collapsed { width: 34px; overflow: visible; }
   .dash-side .unq { width: 100%; margin: 0 0 6px; }
@@ -1440,6 +1444,89 @@ $("stSum").addEventListener("click", ev => {
 $("btnStatus").onclick = loadStatus;
 $("btnStatusJson").onclick = () => STREPORT && download(`spool-status-${stamp()}.json`, STREPORT);
 
+// ------------------------------------------------------------------ printers
+// Pegboard's shared printer list (localStorage "workshop.printers" = [{name, url}],
+// url = the printer's Moonraker). A printer in it gets its column's name and
+// lanes from the printer itself, the way PrintWarden Lite reads them:
+// - name: the one saved in the list, else Fluidd's, else Mainsail's, else the host.
+//   Spoolman Locations written under any of those names land in the same column.
+// - lanes: AFC's lane list when AFC runs (lane1.., E0.. on the U1). Without AFC,
+//   Moonraker's lane_data, minus what AFC leaves behind when it is removed
+//   (T<n> records next to laneN ones, and blank T<n> records). Neither: one
+//   spool holder, Location = the printer's name.
+// Old lanes from Spoolman's own lists are dropped; one only shows while a spool
+// still sits in it, marked as not on the printer.
+const WS_PRINTERS = "workshop.printers";
+function wsPrinters() {
+  try { const v = JSON.parse(localStorage.getItem(WS_PRINTERS)); return Array.isArray(v) ? v.filter(p => p && typeof p.url === "string" && p.url) : []; }
+  catch { return []; }
+}
+let PINFO = load("printers", {});   // url -> {name, aliases, lanes, at}; last good read, for printers that are off
+const POFF = new Set();             // urls whose last read failed
+async function mrGet(base, path, ms = 4000) {
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(base + path, {signal: ctrl.signal});
+    if (!r.ok) throw new Error(String(r.status));
+    return (await r.json()).result;
+  } finally { clearTimeout(timer); }
+}
+const blankLane = v => !(Number.isInteger(v.spool_id) && v.spool_id > 0) && !/^#?[0-9a-f]{6}/i.test(String(v.color || ""))
+  && !String(v.material || "").trim() && !String(v.name || "").trim() && !v.scan_time;
+async function printerInfo(p) {
+  const base = p.url.replace(/\/+$/, "");
+  let host = ""; try { host = new URL(base).hostname; } catch {}
+  const soft = pr => pr.catch(() => null), txt = r => typeof (r && r.value) === "string" ? r.value.trim() : "";
+  const [fl, ms, objs] = await Promise.all([
+    soft(mrGet(base, "/server/database/item?namespace=fluidd&key=uiSettings.general.instanceName")),
+    soft(mrGet(base, "/server/database/item?namespace=mainsail&key=general.printername")),
+    mrGet(base, "/printer/objects/list"),          // fails = printer off
+  ]);
+  const fluidd = txt(fl), mainsail = txt(ms), saved = (p.name || "").trim();
+  let lanes;
+  const afc = (objs.objects || []).filter(o => o.startsWith("AFC_lane "));
+  if (afc.length) {
+    const st = await mrGet(base, "/printer/objects/query?AFC=lanes");
+    lanes = ((st.status.AFC || {}).lanes || []).map(String);
+    if (!lanes.length) lanes = afc.map(o => o.slice(9));   // older AFC: config order
+  } else {
+    let db = null;
+    try { db = await mrGet(base, "/server/database/item?namespace=lane_data"); }
+    catch (e) { if (e.message !== "404") throw e; }      // 404: nothing writes lane_data here
+    let ent = Object.entries((db && db.value) || {}).filter(([, v]) => v && typeof v === "object" && ("lane" in v || "spool_id" in v));
+    if (ent.some(([k]) => /^lane\d+$/i.test(k))) ent = ent.filter(([k]) => !/^T\d+$/.test(k));
+    ent = ent.filter(([k, v]) => !(/^T\d+$/.test(k) && blankLane(v)));
+    const keys = new Map();
+    for (const [k, v] of ent) {
+      const n = /^\d+$/.test(String(v.lane)) ? +v.lane : null;
+      const key = n === null ? k : `lane${n + 1}`;
+      if (!keys.has(key)) keys.set(key, n === null ? 1e9 : n);
+    }
+    lanes = [...keys].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0], undefined, {numeric: true})).map(x => x[0]);
+  }
+  return {name: saved || fluidd || mainsail || host, aliases: [...new Set([saved, fluidd, mainsail, host].filter(Boolean))], lanes, at: Date.now()};
+}
+async function loadPrinters() {
+  const list = wsPrinters();
+  await Promise.all(list.map(async p => {
+    try { PINFO[p.url] = await printerInfo(p); POFF.delete(p.url); }
+    catch { POFF.add(p.url); }
+  }));
+  for (const u of Object.keys(PINFO)) if (!list.some(p => p.url === u)) delete PINFO[u];
+  save("printers", PINFO);
+}
+// The printers to show, each {name, aliases, lanes (null = not known), off}
+function knownPrinters() {
+  return wsPrinters().map(p => {
+    const i = PINFO[p.url];
+    if (i) return {...i, name: (p.name || "").trim() || i.name, off: POFF.has(p.url)};
+    let host = ""; try { host = new URL(p.url).hostname; } catch {}
+    const name = (p.name || "").trim() || host;
+    return {name, aliases: [...new Set([name, host].filter(Boolean))], lanes: null, off: true};
+  }).filter(k => k.name);
+}
+window.addEventListener("storage", e => { if (e.key === WS_PRINTERS && DASH) loadDash(true); });
+
 // ------------------------------------------------------------------ dashboard
 // A location "<printer> <lane|T|E|slot|tool><n>" is a printer lane; every other
 // location is listed in the side column with Unassigned. Spoolman's own
@@ -1481,37 +1568,78 @@ function dashMatch(s, q) {
 function renderDash() {
   if (!DASH) return;
   const q = $("dashQ").value.trim().toLowerCase();
-  const byLoc = new Map();
-  for (const s of DASH.spools) { const k = s.location || ""; if (!byLoc.has(k)) byLoc.set(k, []); byLoc.get(k).push(s); }
-  const printers = new Map(), other = new Set();
-  for (const loc of new Set([...DASH.groups, ...byLoc.keys()])) {
-    const m = LANE_RE.exec(loc);
-    if (!m) { if (loc) other.add(loc); continue; }
-    if (!printers.has(m[1])) printers.set(m[1], new Map());
-    printers.get(m[1]).set(loc, {loc, kind: m[2], n: +m[3]});
+  // Printers from Pegboard's list: any of their names (Fluidd, Mainsail, host)
+  // in a Location means that printer, written back under the one shown.
+  const known = knownPrinters(), byAlias = new Map();
+  for (const k of known) for (const a of k.aliases.concat(k.name)) if (!byAlias.has(a.toLowerCase())) byAlias.set(a.toLowerCase(), k);
+  // Location -> {k, key, loc}: the known printer, its lane ("" = no lane) and the Location to write
+  const canon = loc => {
+    const m = LANE_RE.exec(loc), k = byAlias.get((m ? m[1] : loc).toLowerCase());
+    if (!k) return null;
+    if (!m) return {k, key: "", loc: k.name};
+    const key = (k.lanes || []).find(x => x.toLowerCase() === (m[2] + m[3]).toLowerCase()) || m[2] + m[3];
+    return {k, key, loc: `${k.name} ${key}`};
+  };
+  const byLoc = new Map(), oldNames = new Map();   // printer name -> spools whose Location uses another name
+  for (const s of DASH.spools) {
+    const c = s.location ? canon(s.location) : null, k = c ? c.loc : s.location || "";
+    if (c && s.location !== c.loc) { if (!oldNames.has(c.k.name)) oldNames.set(c.k.name, []); oldNames.get(c.k.name).push({s, loc: c.loc}); }
+    if (!byLoc.has(k)) byLoc.set(k, []); byLoc.get(k).push(s);
   }
-  for (const [name, lanes] of printers) {      // fill number gaps per lane kind
+  const laneLabel = key => { const m = /^([a-z]+)(\d+)$/i.exec(key); return !m ? key : m[1].length > 1 ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() + " " + m[2] : m[1].toUpperCase() + m[2]; };
+  const printers = new Map(), other = new Set();   // name -> Map(loc -> {loc, label, kind, n, ord, stale})
+  for (const k of known) {
+    const lanes = new Map();
+    (k.lanes || []).forEach((key, i) => lanes.set(`${k.name} ${key}`, {loc: `${k.name} ${key}`, label: laneLabel(key), ord: i}));
+    if (k.lanes && !k.lanes.length) lanes.set(k.name, {loc: k.name, label: "Spool", ord: -1});
+    printers.set(k.name, lanes);
+  }
+  for (const loc of new Set([...DASH.groups, ...byLoc.keys()])) {
+    if (!loc) continue;
+    const c = canon(loc);
+    if (c) {
+      const lanes = printers.get(c.k.name);
+      if (lanes.has(c.loc)) continue;
+      if (c.k.lanes) {     // the printer has no such lane: only show it while a spool is in it
+        if ((byLoc.get(c.loc) || []).length) lanes.set(c.loc, {loc: c.loc, label: c.key ? laneLabel(c.key) : "Spool", ord: c.key ? 1e9 : -1, stale: true});
+        continue;
+      }
+      const m = LANE_RE.exec(loc);   // lanes not read from the printer (it is off): as Spoolman has them
+      lanes.set(c.loc, m ? {loc: c.loc, label: laneLabel(c.key), kind: m[2].toLowerCase(), n: +m[3]} : {loc: c.loc, label: "Spool", ord: -1});
+      continue;
+    }
+    const m = LANE_RE.exec(loc);
+    if (!m) { other.add(loc); continue; }
+    if (!printers.has(m[1])) printers.set(m[1], new Map());
+    printers.get(m[1]).set(loc, {loc, label: laneLabel(m[2] + m[3]), kind: m[2], n: +m[3]});
+  }
+  for (const [name, lanes] of printers) {      // fill number gaps per lane kind (lanes Spoolman knows, not the printer)
     const kinds = new Map();
-    for (const l of lanes.values()) { const k = kinds.get(l.kind) || []; k.push(l.n); kinds.set(l.kind, k); }
+    for (const l of lanes.values()) if (l.kind) { const k = kinds.get(l.kind) || []; k.push(l.n); kinds.set(l.kind, k); }
     for (const [kind, ns] of kinds)
       for (let n = Math.min(...ns); n <= Math.max(...ns); n++) {
         const loc = `${name} ${kind}${n}`;
-        if (!lanes.has(loc)) lanes.set(loc, {loc, kind, n});
+        if (!lanes.has(loc)) lanes.set(loc, {loc, label: laneLabel(kind + n), kind, n});
       }
   }
   const lane = l => {
     const sp = (byLoc.get(l.loc) || []).filter(s => dashMatch(s, q));
     if (DS.hideEmpty && !sp.length) return "";
-    return `<div class="lane" data-loc="${esc(l.loc)}"><div class="ln"><span>${esc(l.kind.length > 1 ? l.kind[0].toUpperCase() + l.kind.slice(1) + " " + l.n : l.kind.toUpperCase() + l.n)}</span></div>
+    return `<div class="lane${l.stale ? " stale" : ""}" data-loc="${esc(l.loc)}"><div class="ln"><span>${esc(l.label)}</span>${l.stale ? '<span class="loc" title="The printer has no such lane now. Drag the spool to a lane or to Unassigned.">not on printer</span>' : ""}</div>
       ${sp.length ? sp.map(spoolCard).join("") : '<div class="none">empty</div>'}</div>`;
   };
-  const rank = n => { const i = DS.order.indexOf(n); return i < 0 ? Infinity : i; };
-  const names = [...printers.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, undefined, {numeric: true}));
+  const kOf = new Map(known.map(k => [k.name, k]));
+  const rank = n => { const names = kOf.has(n) ? [n, ...kOf.get(n).aliases] : [n]; const i = Math.min(...names.map(x => { const j = DS.order.indexOf(x); return j < 0 ? Infinity : j; })); return i; };
+  const names = [...printers.keys()].filter(n => printers.get(n).size).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, undefined, {numeric: true}));
+  const lsort = (a, b) => (a.ord ?? 0) - (b.ord ?? 0) || String(a.kind || "").localeCompare(String(b.kind || "")) || (a.n ?? 0) - (b.n ?? 0) || a.loc.localeCompare(b.loc, undefined, {numeric: true});
   $("dashPrinters").innerHTML = names.length ? names.map(name => {
-    const lanes = [...printers.get(name).values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.n - b.n);
-    const used = lanes.filter(l => (byLoc.get(l.loc) || []).length).length;
-    return `<div class="dash-col" data-printer="${esc(name)}"><h2 draggable="true" title="Drag to reorder printers"><span class="grip">⠿</span>${esc(name)}<span class="c">${used}/${lanes.length} loaded</span></h2>${lanes.map(lane).join("")}</div>`;
+    const lanes = [...printers.get(name).values()].sort(lsort);
+    const used = lanes.filter(l => (byLoc.get(l.loc) || []).length).length, k = kOf.get(name), old = oldNames.get(name) || [];
+    const fix = old.length ? `<button class="fixnames" data-printer="${esc(name)}" title="${esc(`Spoolman still has ${old.length === 1 ? "this spool" : "these spools"} under another name for this printer:\n${old.map(o => `#${o.s.id} ${o.s.location}`).join("\n")}\nClick to set ${old.length === 1 ? "it" : "them"} to “${name} …”.`)}">${old.length} old name${old.length === 1 ? "" : "s"}</button>` : "";
+    const off = k && k.off ? `<span class="off" title="${esc(k.lanes ? "Couldn't reach the printer: lanes as last read" : "Couldn't reach the printer: lanes as Spoolman has them")}">offline</span>` : "";
+    return `<div class="dash-col" data-printer="${esc(name)}"><h2 draggable="true" title="Drag to reorder printers"><span class="grip">⠿</span>${esc(name)}${off}<span class="c">${used}/${lanes.length} loaded</span>${fix}</h2>${lanes.map(lane).join("")}</div>`;
   }).join("") : '<div class="empty-state"><h2>No printer lanes</h2><p>Give spools a location like <code>Printer lane1</code>, <code>Printer T0</code> or <code>Printer E2</code>.</p></div>';
+  RENAMES = oldNames;
   $("dashSide").classList.toggle("collapsed", DS.sideCollapsed);
   const uq = UNQ.trim().toLowerCase();
   const side = l => {
@@ -1528,7 +1656,7 @@ function renderDash() {
     ? `<div class="lane side-strip" data-loc="" title="Show Unassigned (drop a spool here to unassign it)"><button class="side-tog">«</button><span class="vt">Unassigned <span class="c">${nUn}</span></span></div>`
     : side("") + [...other].sort().map(side).join("");
   if (fx && $("dashUnQ")) { $("dashUnQ").focus(); $("dashUnQ").setSelectionRange(...fx); }
-  const n = DASH.spools.length, onp = DASH.spools.filter(s => LANE_RE.test(s.location || "")).length;
+  const n = DASH.spools.length, onp = DASH.spools.filter(s => s.location && (canon(s.location) || LANE_RE.test(s.location))).length;
   status(`${n} spools · ${onp} on printers · loaded ${DASH.at.slice(11, 19)}`);
 }
 async function loadDash(quiet) {
@@ -1536,7 +1664,7 @@ async function loadDash(quiet) {
   $("btnDash").disabled = true;
   try {
     if (!quiet) status("Loading spools…");
-    const [spools, settings] = await Promise.all([getJSON(api("/api/v1/spool")), getJSON(api("/api/v1/setting/")).catch(() => ({}))]);
+    const [spools, settings] = await Promise.all([getJSON(api("/api/v1/spool")), getJSON(api("/api/v1/setting/")).catch(() => ({})), loadPrinters()]);
     let groups = [];
     try { groups = JSON.parse(settings.dashboard_groups.value).location || []; } catch {}
     try { groups = groups.concat(JSON.parse(settings.locations.value) || []); } catch {}
@@ -1563,6 +1691,20 @@ async function moveSpool(id, loc) {
     status(`Move failed: ${e.message}`, true);
   }
 }
+// "N old names": set those spools' Locations to the name the column shows
+let RENAMES = new Map();
+$("dashPrinters").addEventListener("click", async ev => {
+  const b = ev.target.closest(".fixnames"); if (!b) return;
+  const list = RENAMES.get(b.dataset.printer) || [];
+  b.disabled = true;
+  let done = 0;
+  for (const {s, loc} of list) {
+    try { await patchJSON(api(`/api/v1/spool/${s.id}`), {location: loc}); s.location = loc; done++; }
+    catch (e) { status(`#${s.id}: ${e.message}`, true); }
+  }
+  if (done) status(`${done} spool Location${done === 1 ? "" : "s"} renamed to ${b.dataset.printer}`);
+  renderDash();
+});
 let DRAG = null, DRAGP = null;
 function clearColMarks() { for (const o of document.querySelectorAll(".dash-col.before, .dash-col.after")) o.classList.remove("before", "after"); }
 $("dashPrinters").addEventListener("dragstart", ev => {

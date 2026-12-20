@@ -16,6 +16,14 @@ Spool Rack reads Spoolman once when a tab opens, again after a change, and when 
 
 A spool shows in a printer's column when its Location is `<printer> <lane>`, where the lane is `lane`, `T`, `E`, `slot` or `tool` followed by a number: `AD5X-1 lane2`, `Creator 5 T0`, `U1 E3`. [LaneTag](https://github.com/DIEHARDave/lanetag-klipper), PrintWarden's Sync and AFC set Locations this way.
 
+Printers in the shared Workshop printer list (Pegboard's **Printers…**, localStorage `workshop.printers`) are read from the printer itself, as PrintWarden Lite reads them:
+
+- **Name**: the name saved in the list, else Fluidd's, else Mainsail's, else the address. A Location written under any of these names lands in the same column; a column button (**N old names**) rewrites those Locations to the name shown.
+- **Lanes**: AFC's lane list when AFC runs, else Moonraker's `lane_data` without what AFC leaves behind once removed. A printer with neither gets one spool holder (Location = the printer's name). Lanes Spoolman still remembers but the printer no longer has are dropped; one stays only while a spool sits in it, marked *not on printer*.
+- A printer that can't be reached shows its last read, marked *offline*.
+
+Printers not in the list are built from Spoolman's Locations alone, as before.
+
 ## Spoolman address
 
 Enter it on first use, or under **Settings…** (in Pegboard: **Printers…**). It is kept in your browser only, shared with the other Workshop tools on the same site (localStorage `workshop.spoolman`).
