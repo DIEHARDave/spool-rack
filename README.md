@@ -26,7 +26,7 @@ Printers not in the list are built from Spoolman's Locations alone, as before.
 
 ## Spoolman address
 
-Enter it on first use, or under **Settings…** (in Pegboard: **Printers…**). It is kept in your browser only, shared with the other Workshop tools on the same site (localStorage `workshop.spoolman`).
+Enter it on first use, or under **Settings…** (in Pegboard: **Settings…**). It is kept in your browser only, shared with the other Workshop tools on the same site (localStorage `workshop.spoolman`).
 
 Spoolman must allow the page's address. Add it to Spoolman's environment (its `.env` file or docker-compose) and restart Spoolman:
 
